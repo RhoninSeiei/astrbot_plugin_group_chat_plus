@@ -8,6 +8,7 @@
 
 from typing import List, Dict, Optional
 from astrbot.api.all import *
+from .session_preferences import resolve_session_selection
 
 # 详细日志开关（与 main.py 同款方式：单独用 if 控制）
 DEBUG_MODE: bool = False
@@ -147,23 +148,10 @@ class ToolsReminder:
             if not persona_mgr or not conv_mgr:
                 return None
 
-            # 获取当前会话的conversation_id
             curr_cid = await conv_mgr.get_curr_conversation_id(unified_msg_origin)
-            if not curr_cid:
-                return None
-
-            # 获取当前会话对象，提取persona_id
-            conv = await conv_mgr.get_conversation(unified_msg_origin, curr_cid)
-            if not conv:
-                return None
-
-            conversation_persona_id = getattr(conv, "persona_id", None)
-
-            # 解析当前生效的人格
-            persona_id, persona, _, _ = await persona_mgr.resolve_selected_persona(
-                umo=unified_msg_origin,
-                conversation_persona_id=conversation_persona_id,
-                platform_name=platform_name,
+            persona_id, persona = await resolve_session_selection(
+                context, umo=unified_msg_origin, platform_name=platform_name,
+                conversation_id=curr_cid,
             )
 
             if not persona:

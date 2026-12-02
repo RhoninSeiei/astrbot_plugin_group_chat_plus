@@ -35,7 +35,11 @@ def _install_astrbot_stubs():
 def _load_module(module_name, relative_path):
     _install_astrbot_stubs()
     module_path = REPO_ROOT / relative_path
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    package_name = f"_{module_name}_package"
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(module_path.parent)]
+    sys.modules[package_name] = package
+    spec = importlib.util.spec_from_file_location(f"{package_name}.{module_name}", module_path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

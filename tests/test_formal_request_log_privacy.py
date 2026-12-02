@@ -25,7 +25,7 @@ class RecordingLogger:
         self.records.append(("error", message, args, kwargs))
 
 
-def _load_generate_reply(logger):
+def _load_generate_reply(logger, *, native_catalog=False):
     tree = ast.parse(
         (REPO_ROOT / "utils" / "reply_handler.py").read_text(encoding="utf-8")
     )
@@ -60,6 +60,12 @@ def _load_generate_reply(logger):
         "STATIC_INSTRUCTIONS": "static_instructions",
         "enabled_for": lambda event, config, key: bool(config and event.unified_msg_origin in config.get(key, [])),
         "resolve_session_persona": resolve_session_persona,
+        "core_owns_tool_catalog": lambda: native_catalog,
+        "request_policy_options": lambda _request: {} if native_catalog else {
+            "oauth_web_search": "disabled",
+            "retry_rate_limits": False,
+            "fallback_on_rate_limit": False,
+        },
         "_expand_event_plugins_name_for_tool_access": lambda *_args: None,
         "format_ai_error": lambda exc, _stage: type(exc).__name__,
         "PLUGIN_MAIN_MODEL_FINAL_GATE_DECLINED": "gate_declined",
@@ -107,6 +113,19 @@ class FakeEvent:
 
 
 class FormalRequestLogPrivacyTest(unittest.TestCase):
+    def test_native_catalog_is_left_to_the_agent_runtime(self):
+        handler = _load_generate_reply(RecordingLogger(), native_catalog=True)
+        event = FakeEvent()
+
+        def forbidden_registry():
+            self.fail("The 4.30 request must not seed a catalog from the global registry")
+
+        context = SimpleNamespace(get_llm_tool_manager=forbidden_registry)
+        request = asyncio.run(handler.generate_reply(event, context, "problem", "", reply_mode="brief"))
+        self.assertIsNone(request["tool_set"])
+        self.assertIsNone(event.extras["func_tool"])
+        self.assertNotIn("fallback_on_rate_limit", request)
+
     def test_preselected_modes_keep_persona_tools_and_skip_second_judgment(self):
         for mode in ("brief", "full"):
             with self.subTest(mode=mode):

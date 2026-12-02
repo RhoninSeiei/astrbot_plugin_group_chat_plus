@@ -1,3 +1,6 @@
+import asyncio
+from contextvars import Context
+from inspect import Parameter, signature
 from typing import Any
 
 
@@ -69,11 +72,10 @@ async def resolve_session_persona(
     resolver = getattr(persona_manager, "resolve_selected_persona", None)
     if callable(resolver) and actual_umo:
         try:
-            _persona_id, persona, _forced_id, _use_webchat_default = await resolver(
-                umo=actual_umo,
+            _persona_id, persona = await resolve_session_selection(
+                context, umo=actual_umo,
                 conversation_persona_id=conversation_persona_id,
                 platform_name=actual_platform_name or "",
-                provider_settings=_provider_settings_for(context, actual_umo),
             )
             if persona:
                 return persona
@@ -90,6 +92,33 @@ async def resolve_session_persona(
             return dict(EMPTY_PERSONA)
 
     return dict(EMPTY_PERSONA)
+
+
+async def resolve_session_selection(
+    context, *, umo, platform_name, conversation_id=None, conversation_persona_id=None,
+):
+    """Resolve the same persona as the host without reading its conversation body."""
+    resolver = context.persona_manager.resolve_selected_persona
+    parameters = signature(resolver).parameters
+    legacy = ("conversation_persona_id" in parameters
+              or any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values()))
+    if not legacy:
+        kwargs = {"umo": umo, "platform_name": platform_name}
+        persona_id, persona, _ = await resolver(**kwargs)
+        current_id, current, _ = await asyncio.create_task(resolver(**kwargs), context=Context())
+        if current_id != persona_id or (current or {}).get("tools") != (persona or {}).get("tools"):
+            raise ValueError("Session persona changed while handling the request")
+        return persona_id, persona
+
+    if conversation_id:
+        conversation_persona_id = await selected_persona_hint(
+            context.conversation_manager, umo, conversation_id,
+        )
+    persona_id, persona, _, _ = await resolver(
+        umo=umo, platform_name=platform_name, conversation_persona_id=conversation_persona_id,
+        provider_settings=_provider_settings_for(context, umo),
+    )
+    return persona_id, persona
 
 
 def get_session_provider(
@@ -113,3 +142,19 @@ def get_session_provider(
                 pass
 
     return getter()
+
+
+async def selected_persona_hint(manager, room, cid):
+    """Read just the selected persona for this exact room and conversation."""
+    if not callable(getattr(getattr(manager, "db", None), "get_db", None)):
+        conversation = await manager.get_conversation(room, cid)
+        return getattr(conversation, "persona_id", None)
+
+    from astrbot.core.db.po import ConversationV2
+    from sqlalchemy import select
+
+    async with manager.db.get_db() as session:
+        result = await session.execute(select(ConversationV2.persona_id).where(
+            ConversationV2.conversation_id == cid, ConversationV2.user_id == room,
+        ))
+        return result.one()[0]

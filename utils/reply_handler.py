@@ -18,11 +18,20 @@ from astrbot.api.all import *
 from .judgment_prompts import build_judgment_system
 from .reply_decision import build_reply_mode_instruction
 from astrbot.api.event import AstrMessageEvent
-from astrbot.core.astr_main_agent import _get_fallback_chat_providers, _select_provider
+try:
+    from astrbot.core.astr_main_agent import _get_fallback_chat_providers, _select_provider
+except ModuleNotFoundError as exc:
+    if exc.name != "astrbot.core.astr_main_agent":
+        raise
+    from astrbot.core.astr_agent_runtime.main_agent.providers import (
+        resolve_fallback_providers as _get_fallback_chat_providers,
+        select_chat_provider as _select_provider,
+    )
 from .ai_error_formatter import format_ai_error
 from .session_preferences import resolve_session_persona
 from .tool_policy import ToolPolicy
 from .request_compatibility import STATIC_INSTRUCTIONS, enabled_for
+from .core_compat import core_owns_tool_catalog, request_policy_options
 
 # 详细日志开关（与 main.py 同款方式：单独用 if 控制）
 DEBUG_MODE: bool = False
@@ -469,7 +478,8 @@ class ReplyHandler:
             )
 
             # 获取工具管理器并保存为 ToolSet（兼容新旧版本 AstrBot）
-            func_tools_mgr = context.get_llm_tool_manager()
+            native_catalog = core_owns_tool_catalog()
+            func_tools_mgr = None if native_catalog else context.get_llm_tool_manager()
             plugin_tool_set = None
             try:
                 if hasattr(func_tools_mgr, "get_full_tool_set"):
@@ -576,7 +586,8 @@ class ReplyHandler:
             event.set_extra(PLUGIN_CUSTOM_PROMPT, full_prompt)
             event.set_extra(PLUGIN_IMAGE_URLS, image_urls)
             event.set_extra(PLUGIN_FUNC_TOOL, plugin_tool_set)
-            _expand_event_plugins_name_for_tool_access(event, plugin_tool_set)
+            if not native_catalog:
+                _expand_event_plugins_name_for_tool_access(event, plugin_tool_set)
             event.set_extra(
                 PLUGIN_FALLBACK_PAYLOAD,
                 {
@@ -606,12 +617,10 @@ class ReplyHandler:
                 func_tool_manager=func_tools_mgr,
                 tool_set=plugin_tool_set,
                 session_id=event.session_id,
-                oauth_web_search="disabled",
-                retry_rate_limits=False,
-                fallback_on_rate_limit=False,
                 image_urls=image_urls,
                 contexts=contexts,
                 system_prompt=system_prompt,
+                **request_policy_options(event.request_llm),
             )
 
         except Exception as e:
@@ -1168,11 +1177,14 @@ class ReplyHandler:
             return None, "", "", 0
 
         primary_provider_id = str(provider.provider_config.get("id", "default"))
-        provider_settings = context.get_config(event.unified_msg_origin).get(
-            "provider_settings", {}
-        )
+        config = context.get_config(event.unified_msg_origin)
+        runner = config.get("agent")
+        if isinstance(runner, dict):
+            fallback_ids = runner.get("config", {}).get("model", {}).get("fallback_provider_ids", [])
+        else:
+            fallback_ids = config.get("agent_runner", {}).get("fallback_provider_ids", [])
         fallback_providers = _get_fallback_chat_providers(
-            provider, context, provider_settings
+            provider, context, fallback_ids
         )
         candidates = [provider, *fallback_providers]
         last_exception = None

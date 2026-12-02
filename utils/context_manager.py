@@ -19,6 +19,7 @@ from astrbot.api.all import *
 from astrbot.api.message_components import Plain
 import os
 import asyncio
+import inspect
 import json
 import re
 import time
@@ -2433,6 +2434,19 @@ class ContextManager:
         return []
 
     @staticmethod
+    async def _official_history_for_append(cm, umo, cid):
+        store = getattr(getattr(cm, "db", None), "conversation_store", None)
+        if inspect.iscoroutinefunction(getattr(store, "read", None)):
+            snapshot = await store.read(cid)
+            if snapshot is None or snapshot.conversation.umo != umo:
+                raise ValueError("Conversation is unavailable for this session")
+            return snapshot.messages, snapshot
+        conversation = await cm.get_conversation(
+            unified_msg_origin=umo, conversation_id=cid,
+        )
+        return ContextManager._extract_official_history_list(conversation), None
+
+    @staticmethod
     async def save_to_official_conversation(
         event: AstrMessageEvent, user_message: str, bot_message: str, context: "Context"
     ) -> bool:
@@ -2493,12 +2507,10 @@ class ContextManager:
                 return False
 
             # 4. 获取当前对话的历史记录
-            conversation = await cm.get_conversation(
-                unified_msg_origin=unified_msg_origin, conversation_id=curr_cid
+            history_list, snapshot = await ContextManager._official_history_for_append(
+                cm, unified_msg_origin, curr_cid,
             )
-
-            # 5. 构建完整的历史列表（包含已有历史+新消息）
-            history_list = ContextManager._extract_official_history_list(conversation)
+            history_start = len(history_list)
 
             if DEBUG_MODE:
                 logger.info(f"[官方保存] 当前对话有 {len(history_list)} 条历史消息")
@@ -2514,7 +2526,8 @@ class ContextManager:
 
             # 7. 使用官方API保存（参考旧插件的成功方法）
             success = await ContextManager._try_official_save(
-                cm, unified_msg_origin, curr_cid, history_list
+                cm, unified_msg_origin, curr_cid, history_list,
+                snapshot=snapshot, new_messages=history_list[history_start:],
             )
 
             if success:
@@ -2532,7 +2545,8 @@ class ContextManager:
 
     @staticmethod
     async def _try_official_save(
-        cm, unified_msg_origin: str, conversation_id: str, history_list: list
+        cm, unified_msg_origin: str, conversation_id: str, history_list: list,
+        *, snapshot=None, new_messages=(),
     ) -> bool:
         """
         尝试多种方法保存到官方对话管理器
@@ -2547,6 +2561,19 @@ class ContextManager:
             是否成功
         """
         try:
+            if snapshot is not None:
+                if await cm.get_curr_conversation_id(unified_msg_origin) != conversation_id:
+                    return False
+                if new_messages:
+                    await cm.db.conversation_store.append(
+                        conversation_id,
+                        [{"type": "message.appended", "payload": {"message": item}}
+                         for item in new_messages],
+                        expected_head=snapshot.revision.head_seq,
+                        expected_leaf=snapshot.revision.leaf_event_id,
+                    )
+                return True
+
             if not isinstance(history_list, list):
                 logger.warning(
                     f"[官方保存] history_list 类型异常: {type(history_list).__name__}，将先尝试纠正"
@@ -2779,10 +2806,10 @@ class ContextManager:
                 logger.warning(f"[冷群转正] 无法获取或创建对话ID: {unified_msg_origin}")
                 return False
 
-            conversation = await cm.get_conversation(
-                unified_msg_origin=unified_msg_origin, conversation_id=curr_cid
+            history_list, snapshot = await ContextManager._official_history_for_append(
+                cm, unified_msg_origin, curr_cid,
             )
-            history_list = ContextManager._extract_official_history_list(conversation)
+            history_start = len(history_list)
 
             def make_content_hashable(content):
                 if isinstance(content, list):
@@ -2825,11 +2852,13 @@ class ContextManager:
                     existing_contents.add(hashable_content)
                 added_count += 1
 
+            new_messages = history_list[history_start:]
             if len(history_list) > 150:
                 history_list = history_list[-150:]
 
             success = await ContextManager._try_official_save(
-                cm, unified_msg_origin, curr_cid, history_list
+                cm, unified_msg_origin, curr_cid, history_list,
+                snapshot=snapshot, new_messages=new_messages,
             )
             if success:
                 logger.info(f"✅ [冷群转正] 已保存 {added_count} 条缓存消息")
@@ -3005,30 +3034,10 @@ class ContextManager:
             # 4. 获取当前对话的历史记录
             if DEBUG_MODE:
                 logger.info(f"[官方保存+缓存转正] 正在获取对话历史...")
-            try:
-                conversation = await cm.get_conversation(
-                    unified_msg_origin=unified_msg_origin, conversation_id=curr_cid
-                )
-                if DEBUG_MODE:
-                    logger.info(
-                        f"[官方保存+缓存转正] 获取对话对象: {conversation is not None}"
-                    )
-                if conversation:
-                    if DEBUG_MODE:
-                        logger.info(
-                            f"[官方保存+缓存转正] 对话对象类型: {type(conversation).__name__}"
-                        )
-                        logger.info(
-                            f"[官方保存+缓存转正] 对话标题: {getattr(conversation, 'title', 'N/A')}"
-                        )
-            except Exception as get_err:
-                logger.error(
-                    f"❌ [官方保存+缓存转正] 获取对话失败: {get_err}", exc_info=True
-                )
-                conversation = None
-
-            # 5. 构建完整的历史列表
-            history_list = ContextManager._extract_official_history_list(conversation)
+            history_list, snapshot = await ContextManager._official_history_for_append(
+                cm, unified_msg_origin, curr_cid,
+            )
+            history_start = len(history_list)
             if DEBUG_MODE:
                 logger.info(
                     f"[官方保存+缓存转正] 当前对话解析后历史记录: {len(history_list)} 条"
@@ -3209,6 +3218,7 @@ class ContextManager:
 
             # 🔧 修复：限制历史长度，避免向量检索token溢出
             # 保留最近150条消息（约75轮对话），防止无限增长
+            new_messages = history_list[history_start:]
             MAX_HISTORY_LENGTH = 150
             if len(history_list) > MAX_HISTORY_LENGTH:
                 original_length = len(history_list)
@@ -3229,7 +3239,8 @@ class ContextManager:
 
             # 9. 使用官方API保存
             success = await ContextManager._try_official_save(
-                cm, unified_msg_origin, curr_cid, history_list
+                cm, unified_msg_origin, curr_cid, history_list,
+                snapshot=snapshot, new_messages=new_messages,
             )
 
             if success:

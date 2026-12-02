@@ -134,7 +134,7 @@ class ToolPassthroughIntegrationTest(unittest.TestCase):
         self.assertEqual(len(matches), 1, f"ChatPlus.{name} should be unique")
         return matches[0]
 
-    def _make_on_llm_request_harness(self):
+    def _make_on_llm_request_harness(self, *, native_catalog=False):
         method_names = [
             "_normalize_step_image_group_id",
             "_extract_step_image_group_id_from_origin",
@@ -197,6 +197,8 @@ class ToolPassthroughIntegrationTest(unittest.TestCase):
                 "gcp_step_image_edit",
             },
             "ToolPolicy": ToolPolicy,
+            "core_owns_tool_catalog": lambda: native_catalog,
+            "OWN_SHORTLIST": "_gcp_native_runtime_shortlist",
             "enabled_for": COMPAT.enabled_for,
             "merge_request": COMPAT.merge_request,
             "split_static_instructions": COMPAT.split_static_instructions,
@@ -376,6 +378,32 @@ class ToolPassthroughIntegrationTest(unittest.TestCase):
             self.main_source,
         )
         self.assertIn("TOOL_CALL_PROMPT", self.main_source)
+
+    def test_native_catalog_keeps_the_allowed_core_tools_and_never_restores_a_cached_tool(self):
+        owner, _ = self._make_on_llm_request_harness(native_catalog=True)
+        catalog = FakeToolContainer(["native_handoff", "allowed_search", "blocked_search"])
+        cached = FakeToolContainer(["removed_search"])
+        prompt_names = ["removed_search", "allowed_search"]
+        policy = ToolPolicy.from_allowed_tool_names(
+            ["native_handoff", "allowed_search", "removed_search"],
+        )
+        event = FakeRequestEvent({
+            "plugin_request_marker": True,
+            "plugin_contexts": [],
+            "plugin_system_prompt": "plugin prompt",
+            "plugin_prompt": "message",
+            "plugin_image_urls": [],
+            "plugin_func_tool": cached,
+            "plugin_visible_tool_names": prompt_names,
+            "_gcp_native_runtime_shortlist": (prompt_names, policy),
+        })
+        req = SimpleNamespace(func_tool=catalog, system_prompt="", contexts=[], prompt="message", image_urls=[])
+
+        asyncio.run(owner.on_llm_request(event, req))
+
+        self.assertIs(req.func_tool, catalog)
+        self.assertEqual([tool.name for tool in catalog.tools], ["native_handoff", "allowed_search"])
+        self.assertEqual([tool.name for tool in cached.tools], ["removed_search"])
 
     def test_on_llm_request_filters_step_image_tools_before_marker_return_and_after_merge(self):
         filter_call = "self._filter_step_image_tools_for_request"

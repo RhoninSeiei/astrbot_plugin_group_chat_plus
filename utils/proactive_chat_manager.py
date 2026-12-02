@@ -28,6 +28,7 @@ from pathlib import Path
 import json
 
 from astrbot import logger
+from astrbot.core.agent.tool import ToolSet
 from .judgment_prompts import (
     PROACTIVE_JUDGMENT_PROMPT, build_proactive_judgment_messages, format_proactive_contexts,
     add_judgment_memories,
@@ -50,7 +51,6 @@ PLUGIN_CUSTOM_CONTEXTS = "_group_chat_plus_contexts"
 PLUGIN_CUSTOM_SYSTEM_PROMPT = "_group_chat_plus_system_prompt"
 PLUGIN_CUSTOM_PROMPT = "_group_chat_plus_prompt"
 PLUGIN_IMAGE_URLS = "_group_chat_plus_image_urls"
-PLUGIN_FUNC_TOOL = "_group_chat_plus_func_tool"
 PLUGIN_CURRENT_MESSAGE = "_group_chat_plus_current_message"
 
 
@@ -4506,9 +4506,6 @@ class ProactiveChatManager:
                 logger.info("[主动对话-步骤5] 调用AI生成回复")
                 logger.info(f"[主动对话] 最终消息长度: {len(final_message)} 字符")
 
-            # 获取工具管理器
-            func_tools_mgr = context.get_llm_tool_manager()
-
             # 🔧 修复：直接使用 persona_manager 获取最新人格配置，支持多会话和实时更新
             system_prompt = ""
             begin_dialogs_text = ""
@@ -4576,7 +4573,6 @@ class ProactiveChatManager:
                 prompt="",
                 session_id=f"{platform_id}_{chat_id}",
                 image_urls=[],
-                func_tool=func_tools_mgr,
                 contexts=[],
                 system_prompt=system_prompt,
                 conversation=None,
@@ -4604,7 +4600,6 @@ class ProactiveChatManager:
                     #    main.py 的 on_llm_request 钩子（priority=-1）会把
                     #    req.prompt 换回 final_message 供 AI 推理使用。
                     virtual_event.set_extra(PLUGIN_CURRENT_MESSAGE, "")
-                    virtual_event.set_extra(PLUGIN_FUNC_TOOL, func_tools_mgr)
 
                     # 触发 on_llm_request 钩子
                     await call_event_hook(
@@ -4636,7 +4631,7 @@ class ProactiveChatManager:
                 contexts=req.contexts,
                 system_prompt=req.system_prompt,
                 image_urls=req.image_urls,
-                func_tool_manager=req.func_tool,
+                func_tool=req.func_tool if isinstance(req.func_tool, ToolSet) else None,
             )
             _generation_elapsed = time.time() - _generation_start
 
@@ -4860,6 +4855,8 @@ class ProactiveChatManager:
                         f"[主动对话发送] 准备发送消息，session={session_str}, 可用平台={available_platforms}"
                     )
 
+                # Keep proactive text literal on the official QQ adapter.
+                message_chain.use_markdown(False)
                 # 尝试发送消息
                 success = False
                 used_platform = actual_platform_id  # 🔧 修复：使用platform_id

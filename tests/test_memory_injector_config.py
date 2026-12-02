@@ -26,7 +26,13 @@ def _load_memory_injector():
     sys.modules.setdefault("astrbot.api.all", astrbot_api_all_module)
 
     module_path = REPO_ROOT / "utils" / "memory_injector.py"
-    spec = importlib.util.spec_from_file_location("memory_injector_test", module_path)
+    package_name = "_memory_injector_fixture"
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(module_path.parent)]
+    sys.modules[package_name] = package
+    spec = importlib.util.spec_from_file_location(
+        f"{package_name}.memory_injector", module_path,
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)

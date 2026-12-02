@@ -275,6 +275,8 @@ class Harness:
                      "MessageProcessor": processor.MessageProcessor,
                      "SystemPromptRewriter": rewriter.SystemPromptRewriter,
                      "ToolPolicy": policy.ToolPolicy,
+                     "OWN_SHORTLIST": "_gcp_native_runtime_shortlist",
+                     "core_owns_tool_catalog": lambda: False,
                      "enabled_for": compat.enabled_for, "merge_request": compat.merge_request,
                      "split_static_instructions": compat.split_static_instructions,
                      "REQUEST_BASELINE": compat.BASELINE, "STATIC_INSTRUCTIONS": compat.STATIC_INSTRUCTIONS,
@@ -869,7 +871,9 @@ async def cache_promotion_case():
         async def get_conversation(self,**kwargs):return NS(history='[]')
         async def update_conversation(self,**kwargs):return True
     h.context.conversation_manager=Conversations()
-    async def save(*args):return True
+    async def save(*args, snapshot=None, new_messages=()):
+        assert snapshot is None and len(new_messages) == len(second.cached_inputs)
+        return True
     with patch.object(context_module.ContextManager,'_is_custom_storage_enabled',lambda:False), \
          patch.object(context_module.ContextManager,'_try_official_save',save):
         assert await context_module.ContextManager.flush_cached_messages_by_params(

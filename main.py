@@ -198,6 +198,7 @@ from .utils.llm_runtime_guard import (
     sanitize_persona_failure_reply,
 )
 from .utils.session_preferences import get_session_provider, resolve_session_persona
+from .utils.core_compat import OWN_SHORTLIST, core_owns_tool_catalog
 from .utils.reply_handler import (
     PLUGIN_DIRECT_REPLY_MODE,
     PLUGIN_FALLBACK_PAYLOAD,
@@ -6252,8 +6253,11 @@ class ChatPlus(Star):
                     }
                 )
             event.set_extra(PLUGIN_VISIBLE_TOOL_NAMES, visible_tool_names)
+            if core_owns_tool_catalog():
+                event.set_extra(OWN_SHORTLIST, (visible_tool_names, tool_policy))
         except Exception as e:
             event.set_extra(PLUGIN_VISIBLE_TOOL_NAMES, None)
+            event.set_extra(OWN_SHORTLIST, None)
             logger.warning(f"记录提示工具列表失败: {e}")
 
         # 🆕 v1.0.2: 注入情绪状态（如果启用）
@@ -10120,7 +10124,15 @@ class ChatPlus(Star):
 
         # 正式回复阶段保留平台 build_main_agent 注入的工具，并合并插件注册工具。
         # 读空气判断与最终判断仍走无工具的 Provider 直连，避免判断阶段产生外部副作用。
-        plugin_tool_set = event.get_extra(PLUGIN_FUNC_TOOL)
+        native_catalog = core_owns_tool_catalog()
+        authored_policy = event.get_extra(OWN_SHORTLIST)
+        if native_catalog and authored_policy and authored_policy[0] is visible_tool_names_extra:
+            visible_tool_names = {
+                tool.name for tool in _get_compatible_tools(req.func_tool)
+                if authored_policy[1].allows_tool({"name": tool.name})
+            }
+
+        plugin_tool_set = None if native_catalog else event.get_extra(PLUGIN_FUNC_TOOL)
         if plugin_tool_set is not None:
             ToolPolicy.filter_tool_container_for_visible_names(plugin_tool_set, visible_tool_names)
             plugin_tools = _get_compatible_tools(plugin_tool_set)
@@ -10247,6 +10259,7 @@ class ChatPlus(Star):
             event.set_extra(PLUGIN_FUNC_TOOL, None)
             event.set_extra(PLUGIN_CURRENT_MESSAGE, None)
             event.set_extra(PLUGIN_VISIBLE_TOOL_NAMES, None)
+            event.set_extra(OWN_SHORTLIST, None)
             event.set_extra(PLUGIN_ORIGINAL_PLUGINS_NAME, None)
             # 简化日志：非debug模式下也显示，方便监控安全机制
             logger.info("[安全] 已清理LLM请求上下文缓存")
