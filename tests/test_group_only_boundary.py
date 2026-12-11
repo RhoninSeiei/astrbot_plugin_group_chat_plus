@@ -147,8 +147,13 @@ class GroupOnlyBoundaryTest(unittest.TestCase):
         source = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
 
         self.assertIn('"RhoninSeiei"', source)
-        self.assertIn('"v1.2.1-rhonin.1"', source)
-        self.assertIn("群聊增强插件已加载 - v1.2.1-rhonin.1", source)
+        version = next(
+            line.removeprefix("version:").strip()
+            for line in self.metadata_source.splitlines() if line.startswith("version:")
+        )
+        self.assertTrue(version.startswith("v"))
+        self.assertIn(f'"{version}"', source)
+        self.assertIn(f"群聊增强插件已加载 - {version}", source)
         self.assertNotIn("群聊增强插件已加载 - v1.2.1\")", source)
         self.assertIn(
             '"https://github.com/RhoninSeiei/astrbot_plugin_group_chat_plus"',

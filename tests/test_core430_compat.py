@@ -2,16 +2,19 @@
 
 from contextvars import ContextVar
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import astrbot
 import pytest
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
+from astrbot_plugin_group_chat_plus.main import ChatPlus
 from astrbot_plugin_group_chat_plus.utils.context_manager import ContextManager
 from astrbot_plugin_group_chat_plus.utils.core_compat import (
     core_owns_tool_catalog,
     request_policy_options,
 )
+from astrbot_plugin_group_chat_plus.utils.request_lifecycle import RequestLifecycle
 from astrbot_plugin_group_chat_plus.utils.session_preferences import resolve_session_selection
 
 
@@ -21,6 +24,52 @@ PLUGIN = "astrbot_plugin_group_chat_plus"
 NATIVE_CATALOG = core_owns_tool_catalog()
 CREATE_REQUEST = AstrMessageEvent.request_llm
 modern = pytest.mark.skipif(not astrbot.__version__.startswith("4.30"), reason="4.30 contract")
+
+
+@pytest.mark.asyncio
+async def test_private_turn_skips_unleased_request_processing():
+    plugin = object.__new__(ChatPlus)
+    plugin._on_llm_request_impl = AsyncMock()
+    event = SimpleNamespace(is_private_chat=lambda: True, get_extra={}.get)
+    request = object()
+    # Older hosts do not expose a turn protection flag.
+    await plugin.on_llm_request(event, request)
+    plugin._on_llm_request_impl.assert_awaited_once_with(event, request)
+    plugin._on_llm_request_impl.reset_mock()
+    event.private_turn = True
+    await plugin.on_llm_request(event, request)
+    plugin._on_llm_request_impl.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("private, protected", [(True, True), (True, False), (False, False)])
+async def test_callback_forwarding_respects_private_turn(private, protected):
+    extras = {}
+    event = SimpleNamespace(
+        unified_msg_origin="fixture:FriendMessage:one" if private else ROOM,
+        private_turn=protected, is_private_chat=lambda: private,
+        get_extra=extras.get, set_extra=extras.__setitem__,
+    )
+    hooks = {
+        "on_llm_request": (object(),),
+        "on_llm_response": (object(),),
+        "on_decorating_result": (),
+        "after_message_sent": (),
+    }
+    owner = SimpleNamespace(**{name: AsyncMock() for name in hooks})
+    lifecycle = RequestLifecycle(owner, object())
+    lease = lifecycle.acquire(event)
+    replacement = object.__new__(ChatPlus)
+    try:
+        for name, args in hooks.items():
+            await getattr(replacement, name)(event, *args)
+            callback = getattr(owner, name)
+            if protected:
+                callback.assert_not_awaited()
+            else:
+                callback.assert_awaited_once_with(event, *args)
+    finally:
+        assert lifecycle.release(event, lease)
 
 
 def test_event_request_options_match_the_real_core_contract():

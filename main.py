@@ -31,7 +31,7 @@
 - @消息会跳过所有判断直接回复
 
 作者: RhoninSeiei 自用维护（原项目作者 Him666233）
-版本: v1.2.1-rhonin.1
+版本: v1.2.1-rhonin.3
 
 v1.2.1 更新内容：
 - 🆕 自用版运行边界 - Web 面板与私聊模块已从运行入口移除，仅保留为 legacy 参考代码
@@ -274,7 +274,7 @@ def _migrate_image_tool_backend_config(config: AstrBotConfig) -> str:
     "chat_plus",
     "RhoninSeiei",
     "面向群聊场景的 AstrBot 智能参与与工具调用增强插件",
-    "v1.2.1-rhonin.1",
+    "v1.2.1-rhonin.3",
     "https://github.com/RhoninSeiei/astrbot_plugin_group_chat_plus",
 )
 class ChatPlus(Star):
@@ -2089,7 +2089,7 @@ class ChatPlus(Star):
 
         # ========== 日志输出 ==========
         logger.info("=" * 50)
-        logger.info("群聊增强插件已加载 - v1.2.1-rhonin.1")
+        logger.info("群聊增强插件已加载 - v1.2.1-rhonin.3")
         logger.info(
             f"🔘 群聊功能总开关: {'✓ 已启用' if self.enable_group_chat else '✗ 已禁用'}"
         )
@@ -8554,6 +8554,9 @@ class ChatPlus(Star):
                 excluded_ids=excluded_ids, cutoff=cutoff, limit=limit)
 
     def _request_callback_owner(self, event):
+        # Keep host-protected private turns out of both direct and forwarded callbacks.
+        if getattr(event, "private_turn", False) is True and event.is_private_chat():
+            return None
         if event.get_extra(LEASE_KEY) is None:
             return self  # Existing proactive/direct paths do not own group leases.
         return resolve_request_owner(event)
