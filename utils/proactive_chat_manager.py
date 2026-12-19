@@ -453,23 +453,38 @@ class ProactiveChatManager:
             logger.info("✅ [主动对话管理器] 后台检查任务已启动")
 
     @classmethod
+    def _owns_background_task(cls, task):
+        """Only reclaim a loop registered by this plugin, including a previous import."""
+        coro = task.get_coro()
+        code = getattr(coro, "cr_code", None)
+        loop = cls._background_check_loop.__func__
+        if (code is None or code.co_filename != loop.__code__.co_filename
+                or code.co_name != loop.__name__):
+            return False
+
+        # The old class may no longer be the module's current class. Verify the
+        # bound owner and its actual task handle, not just a shared loop name.
+        frame = getattr(coro, "cr_frame", None)
+        if frame is None or frame.f_globals.get("__name__") != cls.__module__:
+            return False
+        owner = frame.f_locals.get("cls")
+        if (not isinstance(owner, type) or owner.__module__ != cls.__module__
+                or owner.__qualname__ != cls.__qualname__
+                or vars(owner).get("_background_task") is not task):
+            return False
+        method = vars(owner).get("_background_check_loop")
+        return isinstance(method, classmethod) and method.__func__.__code__ is code
+
+    @classmethod
     def _cancel_orphan_background_tasks(cls):
-        """清理热重载后遗留的旧版本主动对话后台任务"""
+        """清理热重载后遗留的本插件主动对话后台任务。"""
         try:
             current_task = asyncio.current_task()
             cancelled_count = 0
             for task in asyncio.all_tasks():
                 if task is current_task or task.done():
                     continue
-                coro = task.get_coro()
-                qualname = getattr(coro, "__qualname__", "")
-                code = getattr(coro, "cr_code", None)
-                filename = getattr(code, "co_filename", "")
-                if (
-                    "ProactiveChatManager._background_check_loop" in qualname
-                    and filename.endswith("proactive_chat_manager.py")
-                ):
-                    task.cancel()
+                if cls._owns_background_task(task) and task.cancel():
                     cancelled_count += 1
             if cancelled_count:
                 logger.warning(
@@ -484,12 +499,16 @@ class ProactiveChatManager:
     async def stop_background_task(cls):
         """停止后台检查任务"""
         cls._is_running = False
-        if cls._background_task:
-            cls._background_task.cancel()
+        task = cls._background_task
+        if task is not None:
+            task.cancel()
             try:
-                await cls._background_task
+                await task
             except asyncio.CancelledError:
                 pass
+            finally:
+                if cls._background_task is task and task.done():
+                    cls._background_task = None
         cls._save_states_to_disk()
         if cls._debug_mode or getattr(cls, "DEBUG_MODE", False):
             logger.info("⏹️ [主动对话管理器] 后台检查任务已停止")
