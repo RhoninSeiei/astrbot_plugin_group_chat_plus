@@ -192,6 +192,7 @@ class ToolPassthroughIntegrationTest(unittest.TestCase):
 
         namespace = {
             "GroupImageService": FakeGroupImageService,
+            "recent_group_image": SimpleNamespace(FOLLOWUP="_gcp_recent_group_image"),
             "STEP_IMAGE_TOOL_NAMES": {
                 "gcp_step_image_generate",
                 "gcp_step_image_edit",

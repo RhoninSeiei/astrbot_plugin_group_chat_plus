@@ -31,7 +31,7 @@
 - @消息会跳过所有判断直接回复
 
 作者: RhoninSeiei 自用维护（原项目作者 Him666233）
-版本: v1.2.1-rhonin.3
+版本: v1.2.1-rhonin.5
 
 v1.2.1 更新内容：
 - 🆕 自用版运行边界 - Web 面板与私聊模块已从运行入口移除，仅保留为 legacy 参考代码
@@ -165,6 +165,7 @@ from .utils.image_description_cache import (
     ImageDescriptionCache,
 )  # 🆕 v1.2.0: 图片描述缓存
 from .utils.image_handler import PLUGIN_REFERENCE_IMAGE_URLS
+from .utils import recent_group_image
 from .utils._session_guard import emit_plugin_metadata as _emit_fingerprint
 from .utils.content_filter import ContentFilterManager  # 🆕 v1.2.0: AI回复内容过滤器
 from .utils.restart_guard import is_restart_command_authorized, normalize_user_ids
@@ -274,7 +275,7 @@ def _migrate_image_tool_backend_config(config: AstrBotConfig) -> str:
     "chat_plus",
     "RhoninSeiei",
     "面向群聊场景的 AstrBot 智能参与与工具调用增强插件",
-    "v1.2.1-rhonin.3",
+    "v1.2.1-rhonin.5",
     "https://github.com/RhoninSeiei/astrbot_plugin_group_chat_plus",
 )
 class ChatPlus(Star):
@@ -1813,6 +1814,7 @@ class ChatPlus(Star):
         self._idle_flush_meta = {}
 
         self.runtime_state = RuntimeState()
+        self._recent_group_images = {}
         self.request_lifecycle = RequestLifecycle(self, self.runtime_state)
         self.request_lifecycle.attach(context)
         self._termination_complete = False
@@ -2089,7 +2091,7 @@ class ChatPlus(Star):
 
         # ========== 日志输出 ==========
         logger.info("=" * 50)
-        logger.info("群聊增强插件已加载 - v1.2.1-rhonin.3")
+        logger.info("群聊增强插件已加载 - v1.2.1-rhonin.5")
         logger.info(
             f"🔘 群聊功能总开关: {'✓ 已启用' if self.enable_group_chat else '✗ 已禁用'}"
         )
@@ -2699,6 +2701,7 @@ class ChatPlus(Star):
 
             停止主动对话功能的后台任务并保存状态
             """
+            getattr(self, "_recent_group_images", {}).clear()
             guard = getattr(self, '_native_capture_guard', None)
             if guard is not None:
                 guard.close()
@@ -3138,7 +3141,7 @@ class ChatPlus(Star):
                     for key in ("_gcp_pending_official_user_row", "_gcp_native_history_recipe",
                                 "_gcp_native_history_fragment", "_gcp_native_history_candidate",
                                 "_gcp_native_queue_delegated", "_gcp_native_history_lock",
-                                "_gcp_native_qualification"):
+                                "_gcp_native_qualification", "_gcp_recent_group_image"):
                         event.set_extra(key, None)
                 if _lifecycle and _lease:
                     _lifecycle.release(event, _lease)
@@ -3582,6 +3585,10 @@ class ChatPlus(Star):
             flow = getattr(self, "flow_control", None)
             if flow:
                 flow.reset_scope(str(event.unified_msg_origin))
+            images = getattr(self, "_recent_group_images", {})
+            for scope in list(images):
+                if scope[2] == str(event.unified_msg_origin):
+                    del images[scope]
 
             logger.info(
                 "【会话重置】开始: platform=%s, 类型=%s, chat_id=%s",
@@ -3911,6 +3918,7 @@ class ChatPlus(Star):
             }
             try:
                 self.runtime_state.clear_all()
+                getattr(self, "_recent_group_images", {}).clear()
                 logger.info("【插件重置】已清空 RuntimeState: %s", runtime_counts)
             except Exception:
                 logger.warning("【插件重置】清空 RuntimeState 失败", exc_info=True)
@@ -4207,6 +4215,16 @@ class ChatPlus(Star):
             return False, None, None, None
 
         return True, platform_name, is_private, chat_id
+
+    def _can_follow_group_image(self, event):
+        return bool(
+            self.config.get("enable_qq_image_followup") is True
+            and self.enable_group_chat and self._is_enabled(event)
+            and not self._is_user_blacklisted(event)
+            and self.enable_image_processing and not self.image_to_text_provider_id
+            and self.max_context_messages != 0 and self.max_images_per_message > 0
+            and core_owns_tool_catalog()
+        )
 
     async def _check_message_triggers(self, event: AstrMessageEvent) -> tuple:
         """
@@ -7511,6 +7529,7 @@ class ChatPlus(Star):
             event: 消息事件对象
         """
         _process_start_time = time.time()
+        image_arrival = time.monotonic()
         flow = getattr(self, "flow_control", None)
 
         # 步骤1: 执行初始检查（最基本的过滤）
@@ -7628,6 +7647,17 @@ class ChatPlus(Star):
             has_trigger_keyword,
             matched_trigger_keyword,
         ) = await self._check_message_triggers(event)
+
+        if not is_private and platform_name == "aiocqhttp" and self._can_follow_group_image(event):
+            scope = (self.image_to_text_scope or "all").strip().lower()
+            allowed = {
+                "all": True,
+                "at_only": is_at_message,
+                "keyword_only": has_trigger_keyword,
+                "mention_only": is_at_message or has_trigger_keyword,
+            }.get(scope, False)
+            recent_group_image.observe(event, self._recent_group_images,
+                                       received_at=image_arrival, permitted=allowed)
 
         # 步骤2.5: 检测戳一戳信息（v1.0.9新增，在概率判断前提取）
         poke_result = self._check_poke_message(event)
@@ -9984,6 +10014,7 @@ class ChatPlus(Star):
         )
 
         self._sanitize_llm_request_images(event, req, stage="incoming")
+        has_incoming_image = bool(getattr(req, "image_urls", None))
         self._capture_step_image_request_references(event, req)
 
         req.func_tool, removed_step_image_tools = (
@@ -10077,6 +10108,14 @@ class ChatPlus(Star):
         req.prompt = plugin_prompt
         req.image_urls = plugin_image_urls
         self._sanitize_llm_request_images(event, req, stage="plugin_restored")
+        if (event.get_extra(recent_group_image.FOLLOWUP) and not step_image_action
+                and not has_incoming_image and not event.get_extra(PLUGIN_REFERENCE_IMAGE_URLS)):
+            outcome = await recent_group_image.attach(
+                event, req, self._recent_group_images,
+                allowed=lambda: self._can_follow_group_image(event),
+            )
+            if flow and (trace := flow.trace(event)):
+                trace.point("recent_image", outcome)
 
         def _get_compatible_tools(tool_container):
             if not tool_container:
